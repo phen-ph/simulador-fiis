@@ -21,17 +21,25 @@ export async function GET(req: Request) {
 
   const token = process.env.BRAPI_TOKEN;
   let totalAtualizados = 0;
+  const detalhes: any[] = [];
 
   for (const seg of MAP_SEGMENTO) {
     const url = `https://brapi.dev/api/quote/list?type=fund&segmentType=${seg.apiValue}&token=${token}`;
     const res = await fetch(url, { cache: "no-store" });
 
-    if (!res.ok) continue;
+    if (!res.ok) {
+      const text = await res.text();
+      detalhes.push({ segmento: seg.label, statusBrapi: res.status, erroBrapi: text.slice(0, 200) });
+      continue;
+    }
 
     const json = await res.json();
     const funds = json.stocks ?? [];
 
-    if (funds.length === 0) continue;
+    if (funds.length === 0) {
+      detalhes.push({ segmento: seg.label, statusBrapi: res.status, qtdRecebida: 0 });
+      continue;
+    }
 
     const rows = funds.map((f: any) => ({
       ticker: String(f.stock).toUpperCase().trim(),
@@ -46,14 +54,18 @@ export async function GET(req: Request) {
       .from("fiis_catalogo")
       .upsert(rows, { onConflict: "ticker" });
 
-    if (!error) {
+    if (error) {
+      detalhes.push({ segmento: seg.label, qtdRecebida: rows.length, erroSupabase: error.message });
+    } else {
       totalAtualizados += rows.length;
+      detalhes.push({ segmento: seg.label, salvos: rows.length });
     }
   }
 
   return NextResponse.json({
     ok: true,
     totalAtualizados,
+    detalhes,
     executadoEm: new Date().toISOString(),
   });
 }
