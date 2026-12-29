@@ -1,7 +1,29 @@
 "use client";
 
-import { useState } from "react";
-import { Plus, Trash2, TrendingUp, AlertCircle, CheckCircle2, Clock } from "lucide-react";
+import { useState, useEffect, useMemo } from "react";
+import {
+  Plus,
+  Trash2,
+  TrendingUp,
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Info,
+  RotateCcw,
+} from "lucide-react";
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  PieChart,
+  Pie,
+  Cell,
+  Legend,
+} from "recharts";
 
 interface DividendoItem {
   rate: number;
@@ -9,10 +31,12 @@ interface DividendoItem {
   paymentDate: string;
 }
 
+type TipoFii = "Tijolo" | "Papel" | "Híbrido" | "FOF";
+
 interface FiiCarteira {
   ticker: string;
   nome: string;
-  tipo: string;
+  tipo: TipoFii;
   precoAtual: number;
   precoMedio: number;
   cotas: number;
@@ -21,6 +45,17 @@ interface FiiCarteira {
   magicNumber: number;
 }
 
+const STORAGE_KEY = "simulador_fiis_carteira_v1";
+
+const CORES_TIPO: Record<TipoFii, string> = {
+  Tijolo: "#10b981", // esmeralda
+  Papel: "#38bdf8",  // azul
+  Híbrido: "#f59e0b", // âmbar
+  FOF: "#a855f7",    // roxo
+};
+
+const TIPOS_OPCOES: TipoFii[] = ["Tijolo", "Papel", "Híbrido", "FOF"];
+
 export default function Home() {
   const [tickerInput, setTickerInput] = useState("");
   const [cotasInput, setCotasInput] = useState("10");
@@ -28,6 +63,39 @@ export default function Home() {
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [carteira, setCarteira] = useState<FiiCarteira[]>([]);
+  const [hidratado, setHidratado] = useState(false);
+
+  // Premissas da projeção de dividendos
+  const [aporteMensal, setAporteMensal] = useState(200);
+  const [prazoMeses, setPrazoMeses] = useState(24);
+  const [metaMensal, setMetaMensal] = useState(50);
+
+  // Carrega a carteira salva no navegador ao abrir
+  useEffect(() => {
+    try {
+      const salvo = localStorage.getItem(STORAGE_KEY);
+      if (salvo) {
+        const parsed = JSON.parse(salvo);
+        if (Array.isArray(parsed)) {
+          setCarteira(parsed);
+        }
+      }
+    } catch {
+      // ignora erro de leitura
+    } finally {
+      setHidratado(true);
+    }
+  }, []);
+
+  // Salva automaticamente sempre que a carteira mudar
+  useEffect(() => {
+    if (!hidratado) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(carteira));
+    } catch {
+      // ignora erro de escrita
+    }
+  }, [carteira, hidratado]);
 
   async function adicionarFii(e: React.FormEvent) {
     e.preventDefault();
@@ -59,11 +127,14 @@ export default function Home() {
           : precoAtual;
 
       const magicNumber = ultimoDiv > 0 ? Math.ceil(precoAtual / ultimoDiv) : 0;
+      const tipoValido: TipoFii = TIPOS_OPCOES.includes(data.tipo)
+        ? data.tipo
+        : "Híbrido";
 
       const novoItem: FiiCarteira = {
         ticker: data.ticker,
         nome: data.nome,
-        tipo: data.tipo ?? "Tijolo",
+        tipo: tipoValido,
         precoAtual,
         precoMedio,
         cotas,
@@ -86,41 +157,112 @@ export default function Home() {
     }
   }
 
+  function atualizarTipo(ticker: string, novoTipo: TipoFii) {
+    setCarteira((prev) =>
+      prev.map((item) =>
+        item.ticker === ticker ? { ...item, tipo: novoTipo } : item
+      )
+    );
+  }
+
   function removerFii(ticker: string) {
     setCarteira((prev) => prev.filter((item) => item.ticker !== ticker));
   }
 
-  const totalInvestido = carteira.reduce(
-    (acc, item) => acc + item.precoAtual * item.cotas,
-    0
+  function limparCarteira() {
+    setCarteira([]);
+  }
+
+  const totalInvestido = useMemo(
+    () => carteira.reduce((acc, item) => acc + item.precoAtual * item.cotas, 0),
+    [carteira]
   );
-  const dividendoMensalTotal = carteira.reduce(
-    (acc, item) => acc + item.ultimoDividendo * item.cotas,
-    0
+
+  const dividendoMensalTotal = useMemo(
+    () =>
+      carteira.reduce(
+        (acc, item) => acc + item.ultimoDividendo * item.cotas,
+        0
+      ),
+    [carteira]
   );
+
   const dyMensalCarteira =
-    totalInvestido > 0 ? (dividendoMensalTotal / totalInvestido) * 100 : 0;
+    totalInvestido > 0 ? (dividendoMensalTotal / totalInvestido) * 100 : 0.85;
+
+  // Dados para o gráfico de pizza (concentração por tipo)
+  const dadosConcentracao = useMemo(() => {
+    const mapa: Record<TipoFii, number> = {
+      Tijolo: 0,
+      Papel: 0,
+      Híbrido: 0,
+      FOF: 0,
+    };
+
+    for (const item of carteira) {
+      mapa[item.tipo] += item.precoAtual * item.cotas;
+    }
+
+    return TIPOS_OPCOES.map((tipo) => ({
+      name: tipo,
+      value: Number(mapa[tipo].toFixed(2)),
+    })).filter((d) => d.value > 0);
+  }, [carteira]);
+
+  // Dados para o gráfico de projeção (reinvestindo 100% dos dividendos)
+  const dadosProjecao = useMemo(() => {
+    const pontos = [];
+    let patrimonio = totalInvestido;
+    const taxa = (dyMensalCarteira > 0 ? dyMensalCarteira : 0.85) / 100;
+
+    for (let mes = 0; mes <= prazoMeses; mes++) {
+      const dividendoMes = patrimonio * taxa;
+      pontos.push({
+        mes: `M${mes}`,
+        dividendo: Number(dividendoMes.toFixed(2)),
+        meta: metaMensal,
+      });
+      patrimonio = patrimonio + dividendoMes + aporteMensal;
+    }
+    return pontos;
+  }, [totalInvestido, dyMensalCarteira, aporteMensal, prazoMeses, metaMensal]);
+
+  const dividendoFinalProjetado =
+    dadosProjecao.length > 0
+      ? dadosProjecao[dadosProjecao.length - 1].dividendo
+      : 0;
 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8">
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-6">
         {/* Cabeçalho */}
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 border-b border-slate-800 pb-4">
+        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
             <h1 className="text-2xl md:text-3xl font-bold flex items-center gap-2 text-emerald-400">
               <TrendingUp className="w-7 h-7" />
               Simulador de FIIs
             </h1>
             <p className="text-sm text-slate-400 mt-1">
-              Consulte dividendos em tempo real, calcule o seu Magic Number e acompanhe a concentração da carteira.
+              Dados em tempo real, Magic Number, auto-save no navegador e projeção de renda passiva.
             </p>
           </div>
+          {carteira.length > 0 && (
+            <button
+              onClick={limparCarteira}
+              className="self-start md:self-auto inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-rose-400 border border-slate-800 hover:border-rose-500/40 rounded-lg px-3 py-1.5 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Limpar carteira
+            </button>
+          )}
         </header>
 
         {/* Cards de Resumo */}
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <p className="text-xs text-slate-400 uppercase tracking-wider">Património Simulado</p>
+            <p className="text-xs text-slate-400 uppercase tracking-wider">
+              Patrimônio Simulado
+            </p>
             <p className="text-2xl font-bold mt-1">
               {totalInvestido.toLocaleString("pt-BR", {
                 style: "currency",
@@ -130,7 +272,9 @@ export default function Home() {
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <p className="text-xs text-slate-400 uppercase tracking-wider">Dividendo Mensal Estimado</p>
+            <p className="text-xs text-slate-400 uppercase tracking-wider">
+              Dividendo Mensal Estimado
+            </p>
             <p className="text-2xl font-bold text-emerald-400 mt-1">
               {dividendoMensalTotal.toLocaleString("pt-BR", {
                 style: "currency",
@@ -140,18 +284,25 @@ export default function Home() {
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <p className="text-xs text-slate-400 uppercase tracking-wider">Yield Mensal Médio</p>
+            <p className="text-xs text-slate-400 uppercase tracking-wider">
+              Yield Mensal Médio
+            </p>
             <p className="text-2xl font-bold text-sky-400 mt-1">
-              {dyMensalCarteira.toFixed(2)}%
+              {(totalInvestido > 0 ? dyMensalCarteira : 0).toFixed(2)}%
             </p>
           </div>
         </section>
 
         {/* Formulário de Adição */}
         <section className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-          <form onSubmit={adicionarFii} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+          <form
+            onSubmit={adicionarFii}
+            className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
+          >
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Ticker do FII</label>
+              <label className="block text-xs text-slate-400 mb-1">
+                Ticker do FII
+              </label>
               <input
                 type="text"
                 placeholder="Ex: MXRF11"
@@ -162,7 +313,9 @@ export default function Home() {
             </div>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Qtd. de Cotas</label>
+              <label className="block text-xs text-slate-400 mb-1">
+                Qtd. de Cotas
+              </label>
               <input
                 type="number"
                 min="1"
@@ -191,7 +344,7 @@ export default function Home() {
               className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold rounded-lg px-4 py-2 text-sm flex items-center justify-center gap-2 transition"
             >
               <Plus className="w-4 h-4" />
-              {carregando ? "A buscar..." : "Adicionar FII"}
+              {carregando ? "Buscando..." : "Adicionar FII"}
             </button>
           </form>
 
@@ -206,18 +359,29 @@ export default function Home() {
         <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
           {carteira.length === 0 ? (
             <div className="p-8 text-center text-slate-400 text-sm">
-              Adicione um FII acima (por exemplo, <strong className="text-slate-200">MXRF11</strong>) para iniciar a simulação.
+              Adicione um FII acima (ex.:{" "}
+              <strong className="text-slate-200">MXRF11</strong>,{" "}
+              <strong className="text-slate-200">KNCR11</strong>,{" "}
+              <strong className="text-slate-200">GARE11</strong>) para iniciar a
+              simulação. Sua carteira fica salva automaticamente neste navegador.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-950/60 text-slate-400 text-xs uppercase border-b border-slate-800">
                   <tr>
-                    <th className="px-4 py-3">FII</th>
+                    <th className="px-4 py-3">FII / Tipo</th>
                     <th className="px-4 py-3">Preço Atual</th>
                     <th className="px-4 py-3">Cotas</th>
                     <th className="px-4 py-3">Último Div.</th>
-                    <th className="px-4 py-3">Magic Number</th>
+                    <th
+                      className="px-4 py-3"
+                      title="Quantidade de cotas necessária para o dividendo mensal pagar 1 nova cota sozinho."
+                    >
+                      <span className="inline-flex items-center gap-1 cursor-help">
+                        Magic Number <Info className="w-3 h-3" />
+                      </span>
+                    </th>
                     <th className="px-4 py-3">Peso</th>
                     <th className="px-4 py-3">Observação</th>
                     <th className="px-4 py-3 text-right">Ação</th>
@@ -235,8 +399,25 @@ export default function Home() {
                     return (
                       <tr key={item.ticker} className="hover:bg-slate-800/40">
                         <td className="px-4 py-3">
-                          <div className="font-bold text-slate-100">{item.ticker}</div>
-                          <div className="text-xs text-slate-400">{item.tipo}</div>
+                          <div className="font-bold text-slate-100">
+                            {item.ticker}
+                          </div>
+                          <select
+                            value={item.tipo}
+                            onChange={(e) =>
+                              atualizarTipo(
+                                item.ticker,
+                                e.target.value as TipoFii
+                              )
+                            }
+                            className="mt-1 bg-slate-950 border border-slate-700 text-xs rounded px-1.5 py-0.5 text-slate-300 focus:outline-none focus:border-emerald-500"
+                          >
+                            {TIPOS_OPCOES.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
                         </td>
                         <td className="px-4 py-3">
                           R$ {item.precoAtual.toFixed(2).replace(".", ",")}
@@ -246,7 +427,9 @@ export default function Home() {
                           R$ {item.ultimoDividendo.toFixed(3).replace(".", ",")}
                         </td>
                         <td className="px-4 py-3">
-                          {item.magicNumber > 0 ? `${item.magicNumber} cotas` : "-"}
+                          {item.magicNumber > 0
+                            ? `${item.magicNumber} cotas`
+                            : "-"}
                         </td>
                         <td className="px-4 py-3">{peso.toFixed(1)}%</td>
                         <td className="px-4 py-3">
@@ -280,6 +463,182 @@ export default function Home() {
               </table>
             </div>
           )}
+        </section>
+
+        {/* Gráficos */}
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Projeção de Dividendos */}
+          <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  Projeção de Dividendos (reinvestindo 100%)
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Estimativa em {prazoMeses} meses:{" "}
+                  <strong className="text-emerald-400">
+                    {dividendoFinalProjetado.toLocaleString("pt-BR", {
+                      style: "currency",
+                      currency: "BRL",
+                    })}
+                    /mês
+                  </strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <div className="flex justify-between text-slate-400 mb-1">
+                  <span>Aporte mensal</span>
+                  <span className="text-slate-200 font-medium">
+                    R$ {aporteMensal}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2000}
+                  step={50}
+                  value={aporteMensal}
+                  onChange={(e) => setAporteMensal(Number(e.target.value))}
+                  className="w-full accent-emerald-500"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-slate-400 mb-1">
+                  <span>Prazo</span>
+                  <span className="text-slate-200 font-medium">
+                    {prazoMeses} meses
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={6}
+                  max={60}
+                  step={6}
+                  value={prazoMeses}
+                  onChange={(e) => setPrazoMeses(Number(e.target.value))}
+                  className="w-full accent-emerald-500"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-slate-400 mb-1">
+                  <span>Meta mensal</span>
+                  <span className="text-slate-200 font-medium">
+                    R$ {metaMensal}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={500}
+                  step={10}
+                  value={metaMensal}
+                  onChange={(e) => setMetaMensal(Number(e.target.value))}
+                  className="w-full accent-sky-500"
+                />
+              </div>
+            </div>
+
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={dadosProjecao}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="mes" stroke="#94a3b8" fontSize={11} />
+                  <YAxis stroke="#94a3b8" fontSize={11} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "#0f172a",
+                      borderColor: "#334155",
+                      borderRadius: "8px",
+                      fontSize: "12px",
+                    }}
+                    formatter={(val: number) =>
+                      val.toLocaleString("pt-BR", {
+                        style: "currency",
+                        currency: "BRL",
+                      })
+                    }
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="dividendo"
+                    name="Dividendo Projetado"
+                    stroke="#10b981"
+                    fill="#10b981"
+                    fillOpacity={0.2}
+                    strokeWidth={2}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="meta"
+                    name="Meta Mensal"
+                    stroke="#38bdf8"
+                    fill="none"
+                    strokeDasharray="4 4"
+                    strokeWidth={1.5}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Concentração por Tipo */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col">
+            <h2 className="text-base font-semibold text-slate-100">
+              Concentração por Tipo
+            </h2>
+            <p className="text-xs text-slate-400 mb-3">
+              Ajuste o tipo direto na tabela se precisar.
+            </p>
+            {dadosConcentracao.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center text-xs text-slate-500 text-center">
+                Adicione FIIs para ver o gráfico de distribuição.
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={dadosConcentracao}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={50}
+                      outerRadius={80}
+                      paddingAngle={3}
+                    >
+                      {dadosConcentracao.map((entry) => (
+                        <Cell
+                          key={entry.name}
+                          fill={CORES_TIPO[entry.name as TipoFii]}
+                        />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#0f172a",
+                        borderColor: "#334155",
+                        borderRadius: "8px",
+                        fontSize: "12px",
+                      }}
+                      formatter={(val: number) =>
+                        val.toLocaleString("pt-BR", {
+                          style: "currency",
+                          currency: "BRL",
+                        })
+                      }
+                    />
+                    <Legend wrapperStyle={{ fontSize: "12px" }} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
         </section>
       </div>
     </main>
